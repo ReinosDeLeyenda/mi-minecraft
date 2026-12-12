@@ -1,0 +1,24 @@
+# Credenciales reales de Telegram
+telegram.conf
+
+# Estado y descargas del script
+.version
+zip/
+
+# Binarios, mundos y configuraciones de Minecraft Bedrock
+bedrock_server
+bedrock_server_symbols.debug
+worlds/
+behavior_packs/
+resource_packs/
+development_behavior_packs/
+development_resource_packs/
+development_skin_packs/
+world_templates/
+definitions/
+structures/
+config/
+*.so
+*.properties
+*.json
+*.txt
