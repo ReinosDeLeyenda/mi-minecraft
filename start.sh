@@ -47,10 +47,10 @@ subir_backup_telegram() {
     local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
     local MAX_BYTES=51380224 # 49 MB (margen seguro bajo el límite de 50 MB de Telegram)
     local FILE_BYTES
-    local TOPIC_ARGS=()
+    local EXTRA_ARGS=()
 
     if [[ -n "$TOPIC_ID" ]]; then
-        TOPIC_ARGS+=(-F "message_thread_id=${TOPIC_ID}")
+        EXTRA_ARGS+=(-F "message_thread_id=${TOPIC_ID}")
     fi
 
     FILE_BYTES=$(stat -c%s "$ARCHIVO")
@@ -60,7 +60,7 @@ subir_backup_telegram() {
             -F chat_id="${DESTINO}" \
             -F parse_mode="HTML" \
             -F caption="💾 <b>Backup Minecraft Bedrock</b> (${SIZE})" \
-            "${TOPIC_ARGS[@]}" \
+            "${EXTRA_ARGS[@]}" \
             -F document=@"${ARCHIVO}" >/dev/null || true
     else
         local TMP_SPLIT="${BACKUP_DIR}/split_${TIMESTAMP}"
@@ -71,50 +71,23 @@ subir_backup_telegram() {
         
         local PARTES=("${TMP_SPLIT}"/*.rar)
         local TOTAL=${#PARTES[@]}
-        local LOTE_SIZE=10
-        local TOTAL_LOTES=$(( (TOTAL + LOTE_SIZE - 1) / LOTE_SIZE ))
-        local LOTE_ACTUAL=1
+        local ACTUAL=1
 
-        enviar_telegram "📦 <b>Subiendo backup</b> (<code>${TIMESTAMP}</code> — ${SIZE} en <b>${TOTAL} partes</b> / ${TOTAL_LOTES} lotes)..." "$DESTINO" "$TOPIC_ID"
+        enviar_telegram "📦 <b>Iniciando subida de backup</b> (<code>${TIMESTAMP}</code> - ${SIZE} en <b>${TOTAL} partes</b>)..." "$DESTINO" "$TOPIC_ID"
 
-        # Recorrer las partes en grupos de 10 en 10
-        for (( i=0; i<TOTAL; i+=LOTE_SIZE )); do
-            local MEDIA_JSON="[]"
-            local FILE_ARGS=()
-            local COUNT=0
-
-            for (( j=i; j<i+LOTE_SIZE && j<TOTAL; j++ )); do
-                local PARTE="${PARTES[$j]}"
-                local ATTACH_NAME="file${COUNT}"
-                local CAPTION=""
-
-                # Telegram muestra el texto del álbum en el último documento del grupo
-                if (( j == i+LOTE_SIZE-1 || j == TOTAL-1 )); then
-                    CAPTION="💾 <code>${TIMESTAMP}</code> — Lote <b>${LOTE_ACTUAL}/${TOTAL_LOTES}</b> (Partes $((i+1))-${j+1} de ${TOTAL})"
-                fi
-
-                MEDIA_JSON=$(echo "$MEDIA_JSON" | jq -c \
-                    --arg type "document" \
-                    --arg media "attach://${ATTACH_NAME}" \
-                    --arg caption "$CAPTION" \
-                    --arg parse_mode "HTML" \
-                    '. + [{type: $type, media: $media, caption: $caption, parse_mode: $parse_mode}]')
-
-                FILE_ARGS+=(-F "${ATTACH_NAME}=@${PARTE}")
-                ((COUNT++))
-            done
-
-            curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendMediaGroup" \
+        for PARTE in "${PARTES[@]}"; do
+            curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendDocument" \
                 -F chat_id="${DESTINO}" \
-                "${TOPIC_ARGS[@]}" \
-                -F "media=${MEDIA_JSON}" \
-                "${FILE_ARGS[@]}" >/dev/null || true
-
-            ((LOTE_ACTUAL++))
-            sleep 3 # Pausa entre álbumes
+                -F parse_mode="HTML" \
+                -F caption="💾 <code>${TIMESTAMP}</code> — Parte <b>${ACTUAL}/${TOTAL}</b>" \
+                "${EXTRA_ARGS[@]}" \
+                -F document=@"${PARTE}" >/dev/null || true
+            
+            ((ACTUAL++))
+            sleep 2 # Pausa breve para evitar bloqueo por spam de Telegram
         done
 
-        # Borrar los volúmenes temporales tras subirlos
+        # Borrar los volúmenes temporales tras subirlos (se conserva el .rar único en local)
         rm -rf "$TMP_SPLIT"
     fi
 }
@@ -130,6 +103,9 @@ obtener_version_online() {
 
 realizar_backup() {
     local TIMESTAMP BACKUP_FILE SIZE
+    local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
+    local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
+
     mkdir -p "$BACKUP_DIR"
     TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
     BACKUP_FILE="$BACKUP_DIR/bedrock_backup_${TIMESTAMP}.rar"
@@ -160,8 +136,8 @@ realizar_backup() {
         # Subir archivo (o sus volúmenes) al topic de backups
         subir_backup_telegram "$BACKUP_FILE" "$TIMESTAMP" "$SIZE"
         
-        # Notificar en el chat principal de avisos
-        enviar_telegram "💾 <b>Backup automático completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.rar</code> (${SIZE})"
+        # Notificar finalización también en el grupo y topic de backups
+        enviar_telegram "✅ <b>Backup completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.rar</code> (${SIZE})" "$DESTINO" "$TOPIC_ID"
         
         # Rotación: borrar backups locales antiguos si superan MAX_BACKUPS
         ls -1t "$BACKUP_DIR"/bedrock_backup_*.rar 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | xargs -r rm -f
