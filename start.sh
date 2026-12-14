@@ -4,6 +4,9 @@ cd "$(dirname "$0")" || exit 1
 
 CONFIG_FILE="./telegram.conf"
 VERSION_FILE="./.version"
+BACKUP_DIR="./backups"
+BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (pon 0 para desactivar)
+MAX_BACKUPS=7              # Número máximo de backups a conservar (borra los más antiguos)
 
 MC_HOST="net-secondary.web.minecraft-services.net"
 MC_PATH="api/v1.0/download/links"
@@ -24,7 +27,7 @@ enviar_telegram() {
     curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendMessage" \
         -d chat_id="${CHAT_ID}" \
         -d parse_mode="HTML" \
-        --data-urlencode "text=${MENSAJE}" >/dev/null
+        --data-urlencode "text=${MENSAJE}" >/dev/null || true
 }
 
 obtener_version_online() {
@@ -33,6 +36,37 @@ obtener_version_online() {
     if [[ -n "$URL" && "$URL" != "null" ]]; then
         FILENAME=$(basename "$URL")
         echo "$FILENAME" | sed -E 's/bedrock-server-(.*)\.zip/\1/'
+    fi
+}
+
+realizar_backup() {
+    local TIMESTAMP BACKUP_FILE SIZE
+    mkdir -p "$BACKUP_DIR"
+    TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+    BACKUP_FILE="$BACKUP_DIR/bedrock_backup_${TIMESTAMP}.tar.gz"
+
+    # Pausar guardado en disco
+    screen -S minecraft -p 0 -X stuff "save hold$(printf '\r')"
+    sleep 2
+
+    # Esperar consolidación
+    for i in {1..5}; do
+        screen -S minecraft -p 0 -X stuff "save query$(printf '\r')"
+        sleep 2
+    done
+
+    # Comprimir mundo y configuraciones (si falla, reanuda guardado igualmente)
+    tar -czf "$BACKUP_FILE" worlds/ server.properties allowlist.json permissions.json 2>/dev/null || tar -czf "$BACKUP_FILE" worlds/ || true
+
+    # Reanudar guardado normal
+    screen -S minecraft -p 0 -X stuff "save resume$(printf '\r')"
+
+    if [[ -f "$BACKUP_FILE" ]]; then
+        SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+        enviar_telegram "💾 <b>Backup automático completado</b>: <code>bedrock_backup_${TIMESTAMP}.tar.gz</code> (${SIZE})"
+        
+        # Rotación: borrar backups antiguos si superan MAX_BACKUPS
+        ls -1t "$BACKUP_DIR"/bedrock_backup_*.tar.gz 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | xargs -r rm -f
     fi
 }
 
@@ -83,6 +117,21 @@ if screen -list | grep -q "\.minecraft"; then
     # 3. Avisar si hay una versión nueva disponible
     if [[ -n "$LATEST_VER" && "$CURRENT_VER" != "desconocida" && "$LATEST_VER" != "$CURRENT_VER" ]]; then
         enviar_telegram "🆕 <b>Actualización disponible</b>: <code>${LATEST_VER}</code> (instalada: <code>${CURRENT_VER}</code>)"
+    fi
+
+    # 4. Lanzar vigilante de backups en segundo plano (se detiene solo cuando apagues el servidor)
+    if [[ "$BACKUP_INTERVAL_HOURS" -gt 0 ]]; then
+        (
+            INTERVAL_SEC=$((BACKUP_INTERVAL_HOURS * 3600))
+            while true; do
+                sleep "$INTERVAL_SEC"
+                if screen -list | grep -q "\.minecraft"; then
+                    realizar_backup
+                else
+                    break
+                fi
+            done
+        ) >/dev/null 2>&1 &
     fi
 else
     enviar_telegram "🔴 <b>Error al iniciar el servidor Minecraft Bedrock</b>."
