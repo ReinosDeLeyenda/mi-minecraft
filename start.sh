@@ -41,10 +41,11 @@ enviar_telegram() {
 
 subir_backup_telegram() {
     local ARCHIVO="$1"
-    local CAPTION="$2"
+    local TIMESTAMP="$2"
+    local SIZE="$3"
     local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
     local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
-    local MAX_BYTES=52428800 # Límite de 50 MB de la API de Telegram
+    local MAX_BYTES=51380224 # 49 MB (margen seguro bajo el límite de 50 MB de Telegram)
     local FILE_BYTES
     local EXTRA_ARGS=()
 
@@ -58,11 +59,36 @@ subir_backup_telegram() {
         curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendDocument" \
             -F chat_id="${DESTINO}" \
             -F parse_mode="HTML" \
-            -F caption="${CAPTION}" \
+            -F caption="💾 <b>Backup Minecraft Bedrock</b> (${SIZE})" \
             "${EXTRA_ARGS[@]}" \
             -F document=@"${ARCHIVO}" >/dev/null || true
     else
-        enviar_telegram "⚠️ <b>Backup creado en local</b>, pero supera los 50 MB permitidos por Telegram para subirlo automáticamente." "$DESTINO" "$TOPIC_ID"
+        local TMP_SPLIT="${BACKUP_DIR}/split_${TIMESTAMP}"
+        mkdir -p "$TMP_SPLIT"
+        
+        # Dividir el archivo en volúmenes RAR de 49 MB en modo Store (-m0)
+        rar a -m0 -v49m -ep1 "${TMP_SPLIT}/bedrock_backup_${TIMESTAMP}.rar" "$ARCHIVO" >/dev/null
+        
+        local PARTES=("${TMP_SPLIT}"/*.rar)
+        local TOTAL=${#PARTES[@]}
+        local ACTUAL=1
+
+        enviar_telegram "📦 <b>Iniciando subida de backup</b> (<code>${TIMESTAMP}</code> - ${SIZE} en <b>${TOTAL} partes</b>)..." "$DESTINO" "$TOPIC_ID"
+
+        for PARTE in "${PARTES[@]}"; do
+            curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendDocument" \
+                -F chat_id="${DESTINO}" \
+                -F parse_mode="HTML" \
+                -F caption="💾 <code>${TIMESTAMP}</code> — Parte <b>${ACTUAL}/${TOTAL}</b>" \
+                "${EXTRA_ARGS[@]}" \
+                -F document=@"${PARTE}" >/dev/null || true
+            
+            ((ACTUAL++))
+            sleep 2 # Pausa breve para evitar bloqueo por spam de Telegram
+        done
+
+        # Borrar los volúmenes temporales tras subirlos (se conserva el .rar único en local)
+        rm -rf "$TMP_SPLIT"
     fi
 }
 
@@ -79,7 +105,7 @@ realizar_backup() {
     local TIMESTAMP BACKUP_FILE SIZE
     mkdir -p "$BACKUP_DIR"
     TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
-    BACKUP_FILE="$BACKUP_DIR/bedrock_backup_${TIMESTAMP}.tar.gz"
+    BACKUP_FILE="$BACKUP_DIR/bedrock_backup_${TIMESTAMP}.rar"
 
     # Pausar guardado en disco
     screen -S minecraft -p 0 -X stuff "save hold$(printf '\r')"
@@ -91,8 +117,12 @@ realizar_backup() {
         sleep 2
     done
 
-    # Comprimir mundo y configuraciones
-    tar -czf "$BACKUP_FILE" worlds/ server.properties allowlist.json permissions.json 2>/dev/null || tar -czf "$BACKUP_FILE" worlds/ || true
+    # Empaquetar mundo y configuraciones en RAR modo Store (-m0)
+    local ITEMS=("worlds/")
+    for cfg in server.properties allowlist.json permissions.json; do
+        [[ -f "$cfg" ]] && ITEMS+=("$cfg")
+    done
+    rar a -r -m0 "$BACKUP_FILE" "${ITEMS[@]}" >/dev/null || true
 
     # Reanudar guardado normal
     screen -S minecraft -p 0 -X stuff "save resume$(printf '\r')"
@@ -100,14 +130,14 @@ realizar_backup() {
     if [[ -f "$BACKUP_FILE" ]]; then
         SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
         
-        # Subir el archivo al grupo de backups
-        subir_backup_telegram "$BACKUP_FILE" "💾 <b>Backup Minecraft Bedrock</b> (${SIZE})"
+        # Subir archivo (o sus volúmenes) al topic de backups
+        subir_backup_telegram "$BACKUP_FILE" "$TIMESTAMP" "$SIZE"
         
         # Notificar en el chat principal de avisos
-        enviar_telegram "💾 <b>Backup automático completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.tar.gz</code> (${SIZE})"
+        enviar_telegram "💾 <b>Backup automático completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.rar</code> (${SIZE})"
         
         # Rotación: borrar backups locales antiguos si superan MAX_BACKUPS
-        ls -1t "$BACKUP_DIR"/bedrock_backup_*.tar.gz 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | xargs -r rm -f
+        ls -1t "$BACKUP_DIR"/bedrock_backup_*.rar 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | xargs -r rm -f
     fi
 }
 
