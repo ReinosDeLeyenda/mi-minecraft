@@ -25,9 +25,17 @@ fi
 enviar_telegram() {
     local MENSAJE="$1"
     local DESTINO="${2:-$CHAT_ID}"
+    local TOPIC_ID="${3:-}"
+    local EXTRA_ARGS=()
+
+    if [[ -n "$TOPIC_ID" ]]; then
+        EXTRA_ARGS+=(-d "message_thread_id=${TOPIC_ID}")
+    fi
+
     curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendMessage" \
         -d chat_id="${DESTINO}" \
         -d parse_mode="HTML" \
+        "${EXTRA_ARGS[@]}" \
         --data-urlencode "text=${MENSAJE}" >/dev/null || true
 }
 
@@ -35,8 +43,14 @@ subir_backup_telegram() {
     local ARCHIVO="$1"
     local CAPTION="$2"
     local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
+    local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
     local MAX_BYTES=52428800 # Límite de 50 MB de la API de Telegram
     local FILE_BYTES
+    local EXTRA_ARGS=()
+
+    if [[ -n "$TOPIC_ID" ]]; then
+        EXTRA_ARGS+=(-F "message_thread_id=${TOPIC_ID}")
+    fi
 
     FILE_BYTES=$(stat -c%s "$ARCHIVO")
 
@@ -45,9 +59,10 @@ subir_backup_telegram() {
             -F chat_id="${DESTINO}" \
             -F parse_mode="HTML" \
             -F caption="${CAPTION}" \
+            "${EXTRA_ARGS[@]}" \
             -F document=@"${ARCHIVO}" >/dev/null || true
     else
-        enviar_telegram "⚠️ <b>Backup creado en local</b>, pero supera los 50 MB permitidos por Telegram para subirlo automáticamente." "$DESTINO"
+        enviar_telegram "⚠️ <b>Backup creado en local</b>, pero supera los 50 MB permitidos por Telegram para subirlo automáticamente." "$DESTINO" "$TOPIC_ID"
     fi
 }
 
