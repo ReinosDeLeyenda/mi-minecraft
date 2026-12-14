@@ -5,8 +5,8 @@ cd "$(dirname "$0")" || exit 1
 CONFIG_FILE="./telegram.conf"
 VERSION_FILE="./.version"
 BACKUP_DIR="./backups"
-BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (pon 0 para desactivar)
-MAX_BACKUPS=7              # Número máximo de backups a conservar (borra los más antiguos)
+BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (0 para desactivar)
+MAX_BACKUPS=7              # Número máximo de backups locales a conservar
 
 MC_HOST="net-secondary.web.minecraft-services.net"
 MC_PATH="api/v1.0/download/links"
@@ -24,10 +24,31 @@ fi
 
 enviar_telegram() {
     local MENSAJE="$1"
+    local DESTINO="${2:-$CHAT_ID}"
     curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendMessage" \
-        -d chat_id="${CHAT_ID}" \
+        -d chat_id="${DESTINO}" \
         -d parse_mode="HTML" \
         --data-urlencode "text=${MENSAJE}" >/dev/null || true
+}
+
+subir_backup_telegram() {
+    local ARCHIVO="$1"
+    local CAPTION="$2"
+    local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
+    local MAX_BYTES=52428800 # Límite de 50 MB de la API de Telegram
+    local FILE_BYTES
+
+    FILE_BYTES=$(stat -c%s "$ARCHIVO")
+
+    if [[ "$FILE_BYTES" -le "$MAX_BYTES" ]]; then
+        curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendDocument" \
+            -F chat_id="${DESTINO}" \
+            -F parse_mode="HTML" \
+            -F caption="${CAPTION}" \
+            -F document=@"${ARCHIVO}" >/dev/null || true
+    else
+        enviar_telegram "⚠️ <b>Backup creado en local</b>, pero supera los 50 MB permitidos por Telegram para subirlo automáticamente." "$DESTINO"
+    fi
 }
 
 obtener_version_online() {
@@ -55,7 +76,7 @@ realizar_backup() {
         sleep 2
     done
 
-    # Comprimir mundo y configuraciones (si falla, reanuda guardado igualmente)
+    # Comprimir mundo y configuraciones
     tar -czf "$BACKUP_FILE" worlds/ server.properties allowlist.json permissions.json 2>/dev/null || tar -czf "$BACKUP_FILE" worlds/ || true
 
     # Reanudar guardado normal
@@ -63,12 +84,30 @@ realizar_backup() {
 
     if [[ -f "$BACKUP_FILE" ]]; then
         SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
-        enviar_telegram "💾 <b>Backup automático completado</b>: <code>bedrock_backup_${TIMESTAMP}.tar.gz</code> (${SIZE})"
         
-        # Rotación: borrar backups antiguos si superan MAX_BACKUPS
+        # Subir el archivo al grupo de backups
+        subir_backup_telegram "$BACKUP_FILE" "💾 <b>Backup Minecraft Bedrock</b> (${SIZE})"
+        
+        # Notificar en el chat principal de avisos
+        enviar_telegram "💾 <b>Backup automático completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.tar.gz</code> (${SIZE})"
+        
+        # Rotación: borrar backups locales antiguos si superan MAX_BACKUPS
         ls -1t "$BACKUP_DIR"/bedrock_backup_*.tar.gz 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | xargs -r rm -f
     fi
 }
+
+# Permite ejecutar "./start.sh backup" para forzar un backup manual al instante
+if [[ "${1:-}" == "backup" ]]; then
+    if screen -list | grep -q "\.minecraft"; then
+        echo "Realizando backup manual..."
+        realizar_backup
+        echo "Backup finalizado."
+        exit 0
+    else
+        echo "Error: El servidor no está en ejecución."
+        exit 1
+    fi
+fi
 
 if screen -list | grep -q "\.minecraft"; then
     echo "El servidor ya está ejecutándose en una sesión de screen."
@@ -119,7 +158,7 @@ if screen -list | grep -q "\.minecraft"; then
         enviar_telegram "🆕 <b>Actualización disponible</b>: <code>${LATEST_VER}</code> (instalada: <code>${CURRENT_VER}</code>)"
     fi
 
-    # 4. Lanzar vigilante de backups en segundo plano (se detiene solo cuando apagues el servidor)
+    # 4. Lanzar vigilante de backups en segundo plano
     if [[ "$BACKUP_INTERVAL_HOURS" -gt 0 ]]; then
         (
             INTERVAL_SEC=$((BACKUP_INTERVAL_HOURS * 3600))
