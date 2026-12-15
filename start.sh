@@ -4,8 +4,10 @@ cd "$(dirname "$0")" || exit 1
 
 CONFIG_FILE="./telegram.conf"
 VERSION_FILE="./.version"
+NOTIFIED_FILE="./.notified_version"
 BACKUP_DIR="./backups"
 BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (0 para desactivar)
+UPDATE_CHECK_HOURS=1       # Cada cuántas horas busca nuevas versiones (0 para desactivar)
 MAX_BACKUPS=7              # Número máximo de backups locales a conservar
 
 MC_HOST="net-secondary.web.minecraft-services.net"
@@ -45,7 +47,7 @@ subir_backup_telegram() {
     local SIZE="$3"
     local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
     local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
-    local MAX_BYTES=51380224 # 49 MB (margen seguro bajo el límite de 50 MB de Telegram)
+    local MAX_BYTES=49000000 # 49 MB decimales (margen seguro bajo los 50.000.000 bytes de Telegram)
     local FILE_BYTES
     local EXTRA_ARGS=()
 
@@ -66,8 +68,8 @@ subir_backup_telegram() {
         local TMP_SPLIT="${BACKUP_DIR}/split_${TIMESTAMP}"
         mkdir -p "$TMP_SPLIT"
         
-        # Dividir el archivo en volúmenes RAR de 49 MB en modo Store (-m0)
-        rar a -m0 -v49m -ep1 "${TMP_SPLIT}/bedrock_backup_${TIMESTAMP}.rar" "$ARCHIVO" >/dev/null
+        # Dividir en volúmenes RAR de 47 MiB (~49.28 MB decimales) en modo Store (-m0)
+        rar a -m0 -v47m -ep1 "${TMP_SPLIT}/bedrock_backup_${TIMESTAMP}.rar" "$ARCHIVO" >/dev/null
         
         local PARTES=("${TMP_SPLIT}"/*.rar)
         local TOTAL=${#PARTES[@]}
@@ -84,10 +86,9 @@ subir_backup_telegram() {
                 -F document=@"${PARTE}" >/dev/null || true
             
             ((ACTUAL++))
-            sleep 2 # Pausa breve para evitar bloqueo por spam de Telegram
+            sleep 2
         done
 
-        # Borrar los volúmenes temporales tras subirlos (se conserva el .rar único en local)
         rm -rf "$TMP_SPLIT"
     fi
 }
@@ -98,6 +99,23 @@ obtener_version_online() {
     if [[ -n "$URL" && "$URL" != "null" ]]; then
         FILENAME=$(basename "$URL")
         echo "$FILENAME" | sed -E 's/bedrock-server-(.*)\.zip/\1/'
+    fi
+}
+
+comprobar_actualizacion() {
+    local LATEST_VER CURRENT_VER LAST_NOTIFIED
+    LATEST_VER=$(obtener_version_online)
+
+    if [[ -z "$LATEST_VER" || ! -f "$VERSION_FILE" ]]; then
+        return 0
+    fi
+
+    CURRENT_VER=$(tr -d '[:space:]' < "$VERSION_FILE")
+    LAST_NOTIFIED=$(tr -d '[:space:]' < "$NOTIFIED_FILE" 2>/dev/null || echo "")
+
+    if [[ "$CURRENT_VER" != "desconocida" && "$LATEST_VER" != "$CURRENT_VER" && "$LATEST_VER" != "$LAST_NOTIFIED" ]]; then
+        enviar_telegram "🆕 <b>Actualización disponible</b> para Minecraft Bedrock: <code>${LATEST_VER}</code> (instalada: <code>${CURRENT_VER}</code>)"
+        echo "$LATEST_VER" > "$NOTIFIED_FILE"
     fi
 }
 
@@ -133,10 +151,7 @@ realizar_backup() {
     if [[ -f "$BACKUP_FILE" ]]; then
         SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
         
-        # Subir archivo (o sus volúmenes) al topic de backups
         subir_backup_telegram "$BACKUP_FILE" "$TIMESTAMP" "$SIZE"
-        
-        # Notificar finalización también en el grupo y topic de backups
         enviar_telegram "✅ <b>Backup completado y enviado</b>: <code>bedrock_backup_${TIMESTAMP}.rar</code> (${SIZE})" "$DESTINO" "$TOPIC_ID"
         
         # Rotación: borrar backups locales antiguos si superan MAX_BACKUPS
@@ -201,12 +216,25 @@ if screen -list | grep -q "\.minecraft"; then
     enviar_telegram "🟢 <b>Servidor Minecraft Bedrock INICIADO</b> (v<code>${CURRENT_VER}</code>)"
     echo "Servidor iniciado correctamente (v${CURRENT_VER})."
 
-    # 3. Avisar si hay una versión nueva disponible
-    if [[ -n "$LATEST_VER" && "$CURRENT_VER" != "desconocida" && "$LATEST_VER" != "$CURRENT_VER" ]]; then
-        enviar_telegram "🆕 <b>Actualización disponible</b>: <code>${LATEST_VER}</code> (instalada: <code>${CURRENT_VER}</code>)"
+    # 3. Comprobación inicial de actualizaciones
+    comprobar_actualizacion
+
+    # 4. Vigilante periódico de actualizaciones en tiempo real
+    if [[ "$UPDATE_CHECK_HOURS" -gt 0 ]]; then
+        (
+            UPDATE_SEC=$((UPDATE_CHECK_HOURS * 3600))
+            while true; do
+                sleep "$UPDATE_SEC"
+                if screen -list | grep -q "\.minecraft"; then
+                    comprobar_actualizacion
+                else
+                    break
+                fi
+            done
+        ) >/dev/null 2>&1 &
     fi
 
-    # 4. Lanzar vigilante de backups en segundo plano
+    # 5. Vigilante periódico de backups en segundo plano
     if [[ "$BACKUP_INTERVAL_HOURS" -gt 0 ]]; then
         (
             INTERVAL_SEC=$((BACKUP_INTERVAL_HOURS * 3600))
