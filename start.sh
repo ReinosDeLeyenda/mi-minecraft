@@ -6,7 +6,10 @@ CONFIG_FILE="./telegram.conf"
 VERSION_FILE="./.version"
 NOTIFIED_FILE="./.notified_version"
 STARTUP_LOG="./.startup.log"
+UPDATE_PID_FILE="./.update.pid"
+BACKUP_PID_FILE="./.backup.pid"
 BACKUP_DIR="./backups"
+
 BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (0 para desactivar)
 UPDATE_CHECK_HOURS=1       # Cada cuántas horas busca nuevas versiones (0 para desactivar)
 MAX_BACKUPS=7              # Número máximo de backups locales a conservar
@@ -193,6 +196,9 @@ screen -A -m -d -S minecraft bash -c '
 
         if [ $EXIT_CODE -eq 0 ]; then
             curl -s -X POST "$TG_URL" -d chat_id="$CHAT_ID" -d parse_mode="HTML" --data-urlencode "text=⚪ <b>Servidor Minecraft Bedrock DETENIDO</b> (cierre normal)." >/dev/null
+            [[ -f ./.update.pid ]] && pkill -P "$(cat ./.update.pid)" 2>/dev/null; kill "$(cat ./.update.pid)" 2>/dev/null || true
+            [[ -f ./.backup.pid ]] && pkill -P "$(cat ./.backup.pid)" 2>/dev/null; kill "$(cat ./.backup.pid)" 2>/dev/null || true
+            rm -f ./.update.pid ./.backup.pid
             break
         else
             curl -s -X POST "$TG_URL" -d chat_id="$CHAT_ID" -d parse_mode="HTML" --data-urlencode "text=🔴 <b>¡ALERTA! El servidor se ha CAÍDO</b> (código: ${EXIT_CODE}). Reiniciando en 5 segundos..." >/dev/null
@@ -228,8 +234,13 @@ if screen -list | grep -q "\.minecraft"; then
     # 3. Comprobación inicial de actualizaciones
     comprobar_actualizacion
 
-    # 4. Vigilante periódico de actualizaciones en tiempo real
+    # 4. Vigilante periódico de actualizaciones en tiempo real (evita duplicados con PID)
     if [[ "$UPDATE_CHECK_HOURS" -gt 0 ]]; then
+        if [[ -f "$UPDATE_PID_FILE" ]]; then
+            OLD_UPID=$(cat "$UPDATE_PID_FILE")
+            pkill -P "$OLD_UPID" 2>/dev/null || true
+            kill "$OLD_UPID" 2>/dev/null || true
+        fi
         (
             UPDATE_SEC=$((UPDATE_CHECK_HOURS * 3600))
             while true; do
@@ -241,10 +252,16 @@ if screen -list | grep -q "\.minecraft"; then
                 fi
             done
         ) >/dev/null 2>&1 &
+        echo $! > "$UPDATE_PID_FILE"
     fi
 
-    # 5. Vigilante periódico de backups en segundo plano
+    # 5. Vigilante periódico de backups en segundo plano (evita duplicados con PID)
     if [[ "$BACKUP_INTERVAL_HOURS" -gt 0 ]]; then
+        if [[ -f "$BACKUP_PID_FILE" ]]; then
+            OLD_BPID=$(cat "$BACKUP_PID_FILE")
+            pkill -P "$OLD_BPID" 2>/dev/null || true
+            kill "$OLD_BPID" 2>/dev/null || true
+        fi
         (
             INTERVAL_SEC=$((BACKUP_INTERVAL_HOURS * 3600))
             while true; do
@@ -256,6 +273,7 @@ if screen -list | grep -q "\.minecraft"; then
                 fi
             done
         ) >/dev/null 2>&1 &
+        echo $! > "$BACKUP_PID_FILE"
     fi
 else
     enviar_telegram "🔴 <b>Error al iniciar el servidor Minecraft Bedrock</b>."
