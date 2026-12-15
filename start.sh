@@ -5,6 +5,7 @@ cd "$(dirname "$0")" || exit 1
 CONFIG_FILE="./telegram.conf"
 VERSION_FILE="./.version"
 NOTIFIED_FILE="./.notified_version"
+STARTUP_LOG="./.startup.log"
 BACKUP_DIR="./backups"
 BACKUP_INTERVAL_HOURS=24   # Cada cuántas horas hace backup automático (0 para desactivar)
 UPDATE_CHECK_HOURS=1       # Cada cuántas horas busca nuevas versiones (0 para desactivar)
@@ -47,7 +48,7 @@ subir_backup_telegram() {
     local SIZE="$3"
     local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
     local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
-    local MAX_BYTES=49000000 # 49 MB decimales (margen seguro bajo los 50.000.000 bytes de Telegram)
+    local MAX_BYTES=49000000 # 49 MB decimales (margen seguro bajo el límite de 50.000.000 bytes de Telegram)
     local FILE_BYTES
     local EXTRA_ARGS=()
 
@@ -177,15 +178,16 @@ if screen -list | grep -q "\.minecraft"; then
     exit 1
 fi
 
-# 1. Iniciar el servidor dentro de screen con reinicio automático ante caídas
+# 1. Iniciar el servidor dentro de screen guardando la salida de arranque en un log temporal
+rm -f "$STARTUP_LOG"
 screen -A -m -d -S minecraft bash -c '
     source ./telegram.conf
     HOST="api.telegram.org"
     TG_URL="https://${HOST}/bot${BOT_TOKEN}/sendMessage"
 
     while true; do
-        ./bedrock_server
-        EXIT_CODE=$?
+        ./bedrock_server | tee ./.startup.log
+        EXIT_CODE=${PIPESTATUS[0]}
 
         if [ $EXIT_CODE -eq 0 ]; then
             curl -s -X POST "$TG_URL" -d chat_id="$CHAT_ID" -d parse_mode="HTML" --data-urlencode "text=⚪ <b>Servidor Minecraft Bedrock DETENIDO</b> (cierre normal)." >/dev/null
@@ -193,22 +195,27 @@ screen -A -m -d -S minecraft bash -c '
         else
             curl -s -X POST "$TG_URL" -d chat_id="$CHAT_ID" -d parse_mode="HTML" --data-urlencode "text=🔴 <b>¡ALERTA! El servidor se ha CAÍDO</b> (código: ${EXIT_CODE}). Reiniciando en 5 segundos..." >/dev/null
             sleep 5
-            VER=$(tr -d "[:space:]" < ./.version 2>/dev/null || echo "desconocida")
+            VER=$(grep -m1 -oE "Version: [0-9.]+" ./.startup.log | awk "{print \$2}")
+            VER=${VER:-$(tr -d "[:space:]" < ./.version 2>/dev/null || echo "desconocida")}
             curl -s -X POST "$TG_URL" -d chat_id="$CHAT_ID" -d parse_mode="HTML" --data-urlencode "text=🔄 <b>Servidor Minecraft Bedrock REINICIADO</b> (v<code>${VER}</code>)" >/dev/null
         fi
     done
 '
 
-# 2. Comprobar inicio inicial, leer versión y notificar
-sleep 1
+# 2. Comprobar inicio inicial, leer versión REAL desde la consola y notificar
+sleep 2
 if screen -list | grep -q "\.minecraft"; then
     LATEST_VER=$(obtener_version_online)
+    
+    # Extrae la versión real impresa por bedrock_server al arrancar
+    REAL_VER=$(grep -m1 -oE "Version: [0-9.]+" "$STARTUP_LOG" | awk '{print $2}')
 
-    if [[ -f "$VERSION_FILE" ]]; then
-        CURRENT_VER=$(tr -d '[:space:]' < "$VERSION_FILE")
-    elif [[ -n "$LATEST_VER" ]]; then
-        CURRENT_VER="$LATEST_VER"
+    if [[ -n "$REAL_VER" ]]; then
+        CURRENT_VER="$REAL_VER"
         echo "$CURRENT_VER" > "$VERSION_FILE"
+        rm -f "$NOTIFIED_FILE"
+    elif [[ -f "$VERSION_FILE" ]]; then
+        CURRENT_VER=$(tr -d '[:space:]' < "$VERSION_FILE")
     else
         CURRENT_VER="desconocida"
     fi
