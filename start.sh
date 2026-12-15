@@ -104,7 +104,7 @@ obtener_version_online() {
 }
 
 comprobar_actualizacion() {
-    local LATEST_VER CURRENT_VER LAST_NOTIFIED
+    local LATEST_VER CURRENT_VER LAST_NOTIFIED=""
     LATEST_VER=$(obtener_version_online)
 
     if [[ -z "$LATEST_VER" || ! -f "$VERSION_FILE" ]]; then
@@ -112,7 +112,9 @@ comprobar_actualizacion() {
     fi
 
     CURRENT_VER=$(tr -d '[:space:]' < "$VERSION_FILE")
-    LAST_NOTIFIED=$(tr -d '[:space:]' < "$NOTIFIED_FILE" 2>/dev/null || echo "")
+    if [[ -f "$NOTIFIED_FILE" ]]; then
+        LAST_NOTIFIED=$(tr -d '[:space:]' < "$NOTIFIED_FILE")
+    fi
 
     if [[ "$CURRENT_VER" != "desconocida" && "$LATEST_VER" != "$CURRENT_VER" && "$LATEST_VER" != "$LAST_NOTIFIED" ]]; then
         enviar_telegram "🆕 <b>Actualización disponible</b> para Minecraft Bedrock: <code>${LATEST_VER}</code> (instalada: <code>${CURRENT_VER}</code>)"
