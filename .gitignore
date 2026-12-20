@@ -1,5 +1,6 @@
 # Credenciales reales de Telegram
 telegram.conf
+*.session
 
 # Estado y descargas del script
 .version
