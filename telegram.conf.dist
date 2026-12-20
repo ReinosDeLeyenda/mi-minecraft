@@ -1,4 +1,7 @@
-# Datos del Bot (para avisos rápidos)
+# Modo de subida de backups: "bot" (partes de 47 MiB) o "userbot" (archivo único hasta 2 GB/4 GB)
+UPLOAD_MODE="bot"
+
+# Datos del Bot (obligatorios para avisos y para el modo "bot")
 BOT_TOKEN="123456789:TU_TOKEN_DE_BOTFATHER"
 CHAT_ID="ID_CHAT_AVISOS"
 
@@ -6,6 +9,7 @@ CHAT_ID="ID_CHAT_AVISOS"
 BACKUP_CHAT_ID="-1001369458902"
 BACKUP_TOPIC_ID="28232"
 
-# Datos del Userbot (para subir archivos de hasta 2 GB / 4 GB)
+# Datos del Userbot (necesarios solo si UPLOAD_MODE="userbot")
 API_ID="12345678"
 API_HASH="abcdef1234567890abcdef1234567890"
+USERBOT_PYTHON="$HOME/.tg_venv/bin/python"
