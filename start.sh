@@ -51,7 +51,30 @@ subir_backup_telegram() {
     local SIZE="$3"
     local DESTINO="${BACKUP_CHAT_ID:-$CHAT_ID}"
     local TOPIC_ID="${BACKUP_TOPIC_ID:-}"
-    local MAX_BYTES=49000000 # 49 MB decimales (margen seguro bajo el límite de 50.000.000 bytes de Telegram)
+    local MODO="${UPLOAD_MODE:-bot}"
+
+    # --- MODO USERBOT (Archivo único hasta 2 GB / 4 GB) ---
+    if [[ "$MODO" == "userbot" ]]; then
+        local PY_BIN="${USERBOT_PYTHON:-python3}"
+        if [[ -z "${API_ID:-}" || -z "${API_HASH:-}" || ! -f "./userbot_upload.py" ]]; then
+            enviar_telegram "⚠️ <b>Error en modo Userbot</b>: faltan credenciales API_ID/API_HASH o el archivo userbot_upload.py." "$DESTINO" "$TOPIC_ID"
+            return 1
+        fi
+
+        enviar_telegram "📦 <b>Subiendo backup completo vía Userbot</b> (<code>${TIMESTAMP}</code> — ${SIZE})..." "$DESTINO" "$TOPIC_ID"
+
+        "$PY_BIN" ./userbot_upload.py \
+            "$API_ID" \
+            "$API_HASH" \
+            "$DESTINO" \
+            "$TOPIC_ID" \
+            "$ARCHIVO" \
+            "💾 <b>Backup Minecraft Bedrock</b> (<code>${TIMESTAMP}</code> — ${SIZE})"
+        return $?
+    fi
+
+    # --- MODO BOT (Subida directa < 49 MB o volúmenes RAR de 47 MiB) ---
+    local MAX_BYTES=49000000
     local FILE_BYTES
     local EXTRA_ARGS=()
 
@@ -72,14 +95,13 @@ subir_backup_telegram() {
         local TMP_SPLIT="${BACKUP_DIR}/split_${TIMESTAMP}"
         mkdir -p "$TMP_SPLIT"
         
-        # Dividir en volúmenes RAR de 47 MiB (~49.28 MB decimales) en modo Store (-m0)
         rar a -m0 -v47m -ep1 "${TMP_SPLIT}/bedrock_backup_${TIMESTAMP}.rar" "$ARCHIVO" >/dev/null
         
         local PARTES=("${TMP_SPLIT}"/*.rar)
         local TOTAL=${#PARTES[@]}
         local ACTUAL=1
 
-        enviar_telegram "📦 <b>Iniciando subida de backup</b> (<code>${TIMESTAMP}</code> - ${SIZE} en <b>${TOTAL} partes</b>)..." "$DESTINO" "$TOPIC_ID"
+        enviar_telegram "📦 <b>Iniciando subida de backup vía Bot</b> (<code>${TIMESTAMP}</code> - ${SIZE} en <b>${TOTAL} partes</b>)..." "$DESTINO" "$TOPIC_ID"
 
         for PARTE in "${PARTES[@]}"; do
             curl -fsS -X POST "https://${TG_HOST}/bot${BOT_TOKEN}/sendDocument" \
